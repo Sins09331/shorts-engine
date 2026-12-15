@@ -1,0 +1,101 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - run: cargo test -p engine --locked
+      - run: cargo clippy -p engine --all-targets -- -D warnings
+
+  windows:
+    name: windows exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p shorts-desktop
+      - name: package
+        shell: pwsh
+        run: |
+          $webview2 = "1.0.4370.26"
+          Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$webview2" -OutFile wv2.zip
+          Expand-Archive wv2.zip -DestinationPath wv2 -Force
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/shorts-desktop.exe dist/
+          Copy-Item wv2/build/native/x64/WebView2Loader.dll dist/
+          Copy-Item README.md dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shorts-windows-x64
+          path: dist
+          if-no-files-found: error
+
+  android:
+    name: android apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: install sdk packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          NDK_PKG=$(sdkmanager --list 2>/dev/null | grep -oE 'ndk;[0-9]+\.[0-9]+\.[0-9]+' | sort -uV | tail -1)
+          echo "installing $NDK_PKG"
+          sdkmanager --install "$NDK_PKG"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_PKG#ndk;}" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: build rust core
+        run: |
+          cargo ndk \
+            -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o android/app/src/main/jniLibs \
+            build --release --locked -p engine
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: assemble debug apk
+        working-directory: android
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shorts-android-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

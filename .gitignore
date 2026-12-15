@@ -1,0 +1,19 @@
+target/
+dist/
+*.exe
+*.pdb
+Cargo.lock.bak
+
+# android build output / native libs produced by cargo-ndk
+android/app/src/main/jniLibs/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/index.html
+
+# os noise
+.DS_Store
+Thumbs.db
+
+# capy workspace metadata
+.capy-managed.json
